@@ -26,7 +26,7 @@ The workflow also runs on a push to the main branch. This repository's GitHub ap
 Use each marketplace's normal download action and download only models you are authorized to obtain. This app does not bypass account requirements, payment, seller restrictions, watermarks, or access controls, and does not extract hidden viewer buffers. Some websites may not support embedded WebView login/download and may require their official browser/app.
 
 ## Current limitations
-This is not yet feature-equivalent to the earlier Windows/Python desktop program. It does not yet provide a 3D viewport, FBX conversion, model reconstruction from viewer rendering, or full scene/rig/animation conversion. The original desktop source ZIP was not available among the accessible project files during this Android port, so this implementation is independent rather than a verified line-by-line port.
+This is not yet feature-equivalent to the earlier Windows/Python desktop program. The source was inspected; its viewer-memory capture and page-source link-scraping techniques were intentionally not ported. The Android version does not provide a 3D viewport, FBX conversion, model reconstruction from viewer rendering, or full scene/rig/animation conversion. The desktop source also had incomplete texture/skeleton/morph handling; see docs/DESKTOP_PORT_REVIEW.md.
 
 See docs/SITE_SUPPORT.md for technical details.
 
