@@ -17,6 +17,12 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.URLUtil
+import android.webkit.JavascriptInterface
+import android.content.ContentValues
+import android.provider.MediaStore
+import android.util.Base64
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -173,7 +179,7 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (!url.isNullOrBlank()) {
                         address.setText(url)
-                        installPersistentDownloadButton()
+                        setStatus("Page loaded. Sketchfab V5 capture hook is active when supported viewer scripts are detected.")
                     }
                 }
 
@@ -187,6 +193,19 @@ class MainActivity : Activity() {
             setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                 startOfficialDownload(url, userAgent, contentDisposition, mimeType)
             })
+        }
+
+        web.addJavascriptInterface(AndroidRipperBridge(), "AndroidRipper")
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            val captureScript = assets.open("sketchfab-ripper-v5.js").bufferedReader().use { it.readText() }
+            WebViewCompat.addDocumentStartJavaScript(
+                web,
+                captureScript,
+                setOf("https://sketchfab.com", "https://www.sketchfab.com")
+            )
+            setStatus("Sketchfab early viewer hook enabled. Open a model and wait for capture.")
+        } else {
+            setStatus("This Android System WebView lacks document-start script support; update Android System WebView.")
         }
 
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -277,6 +296,45 @@ class MainActivity : Activity() {
             })();
         """.trimIndent()
         web.evaluateJavascript(script, null)
+    }
+
+    private inner class AndroidRipperBridge {
+        @JavascriptInterface
+        fun saveFiles(modelName: String, filesJson: String) {
+            Thread {
+                try {
+                    val files = org.json.JSONArray(filesJson)
+                    val safeName = modelName.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(100).ifBlank { "Sketchfab_Model" }
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, "${safeName}_GLTF.zip")
+                        put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Android could not create the ZIP in Downloads")
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { raw ->
+                            java.util.zip.ZipOutputStream(raw).use { zip ->
+                                for (i in 0 until files.length()) {
+                                    val item = files.getJSONObject(i)
+                                    val entryName = item.getString("name").replace("..", "_").substringAfterLast('/')
+                                    val bytes = Base64.decode(item.getString("data"), Base64.DEFAULT)
+                                    zip.putNextEntry(java.util.zip.ZipEntry(entryName))
+                                    zip.write(bytes)
+                                    zip.closeEntry()
+                                }
+                            }
+                        } ?: error("Could not open output ZIP")
+                    } catch (e: Exception) {
+                        contentResolver.delete(uri, null, null)
+                        throw e
+                    }
+                    runOnUiThread { setStatus("Export saved: Downloads/${safeName}_GLTF.zip (${files.length()} files)") }
+                } catch (e: Exception) {
+                    runOnUiThread { setStatus("Mesh export failed: ${e.message ?: "unknown error"}") }
+                }
+            }.start()
+        }
     }
 
     private fun openAddress() {
