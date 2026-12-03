@@ -221,32 +221,51 @@ class MainActivity : Activity() {
                 var b = document.createElement('button');
                 b.id = '__ripper_download_button';
                 b.type = 'button';
-                b.textContent = '⬇ DOWNLOAD MODEL';
-                b.setAttribute('aria-label', 'Download model using the website download option');
+                b.textContent = '⬇ FIND DOWNLOAD';
+                b.setAttribute('aria-label', 'Find the website model download control');
                 b.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:20px;padding:14px 18px;border:0;border-radius:12px;background:#d32f2f;color:white;font:bold 14px sans-serif;box-shadow:0 3px 12px #0008;cursor:pointer;';
                 b.addEventListener('click', function() {
-                  var candidates = Array.from(document.querySelectorAll('a,button,[role="button"]'));
-                  var visible = candidates.filter(function(el) {
+                  var selectors = [
+                    'a','button','[role="button"]','[aria-label]','[title]',
+                    '[data-testid]','[data-cy]'
+                  ];
+                  var candidates = Array.from(document.querySelectorAll(selectors.join(',')));
+                  var matches = candidates.filter(function(el) {
                     if (el === b || el.contains(b)) return false;
                     var r = el.getBoundingClientRect();
-                    var s = getComputedStyle(el);
-                    return r.width > 0 && r.height > 0 && s.display !== 'none' &&
-                      s.visibility !== 'hidden' && el.getAttribute('aria-disabled') !== 'true' &&
-                      !el.disabled;
+                    var st = getComputedStyle(el);
+                    if (r.width <= 0 || r.height <= 0 || st.display === 'none' ||
+                        st.visibility === 'hidden' || st.opacity === '0' ||
+                        el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                    var t = [
+                      el.innerText, el.textContent, el.getAttribute('aria-label'),
+                      el.getAttribute('title'), el.getAttribute('data-testid'),
+                      el.getAttribute('data-cy')
+                    ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+                    return /\b(download|downloadable|download\s+3d\s+model|get\s+model)\b/.test(t);
                   });
-                  var match = visible.find(function(el) {
-                    var t = ((el.innerText || el.textContent || '') + ' ' +
-                      (el.getAttribute('aria-label') || '') + ' ' +
-                      (el.getAttribute('title') || '')).trim().toLowerCase();
-                    return /(^|\\s)(download|download model|download 3d model)(\\s|$)/.test(t);
+                  matches.sort(function(a, c) {
+                    function score(el) {
+                      var t = [
+                        el.innerText, el.textContent, el.getAttribute('aria-label'),
+                        el.getAttribute('title'), el.getAttribute('data-testid')
+                      ].filter(Boolean).join(' ').toLowerCase();
+                      var n = 0;
+                      if (/\bdownload\s+3d\s+model\b/.test(t)) n += 10;
+                      if (/\bdownload\b/.test(t)) n += 5;
+                      if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') n += 2;
+                      return n;
+                    }
+                    return score(c) - score(a);
                   });
-                  if (match) {
-                    match.click();
-                    b.textContent = 'DOWNLOAD OPENED';
-                    setTimeout(function(){ b.textContent = '⬇ DOWNLOAD MODEL'; }, 2500);
+                  if (matches.length) {
+                    matches[0].click();
+                    b.textContent = 'DOWNLOAD CONTROL CLICKED';
+                    setTimeout(function(){ b.textContent = '⬇ FIND DOWNLOAD'; }, 2500);
                   } else {
-                    b.textContent = 'USE SITE DOWNLOAD';
-                    setTimeout(function(){ b.textContent = '⬇ DOWNLOAD MODEL'; }, 2500);
+                    b.textContent = 'NO VISIBLE DOWNLOAD';
+                    setTimeout(function(){ b.textContent = '⬇ FIND DOWNLOAD'; }, 3000);
+                    console.warn('[3D Ripper] No visible download control found. Check that this is a model page and that the site exposes a download option to your account.');
                   }
                 });
                 document.body.appendChild(b);
@@ -254,7 +273,7 @@ class MainActivity : Activity() {
               install();
               window.__ripperButtonObserver = new MutationObserver(install);
               window.__ripperButtonObserver.observe(document.documentElement, {childList:true,subtree:true});
-              setInterval(install, 3000);
+              window.__ripperButtonTimer = setInterval(install, 3000);
             })();
         """.trimIndent()
         web.evaluateJavascript(script, null)
