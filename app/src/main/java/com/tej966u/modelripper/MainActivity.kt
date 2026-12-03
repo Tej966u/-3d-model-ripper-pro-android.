@@ -135,7 +135,7 @@ class MainActivity : Activity() {
             maxLines = 4
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                android.text.InputType.TYPE_TEXT_FLAG_URI
+                android.text.InputType.TYPE_TEXT_VARIATION_URI
         }
         root.addView(batchUrls, LinearLayout.LayoutParams(-1, dp(88)))
         root.addView(Button(this).apply {
