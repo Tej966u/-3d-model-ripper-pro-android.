@@ -272,7 +272,7 @@ class MainActivity : Activity() {
                 if (read < 0) error("GLB JSON chunk is truncated")
                 offset += read
             }
-            val jsonText = jsonBytes.toString(Charsets.UTF_8).trimEnd(' ', '\\u0000')
+            val jsonText = jsonBytes.toString(Charsets.UTF_8).trimEnd(' ', '\u0000')
             val gltf = JSONObject(jsonText)
             val buffers = gltf.optJSONArray("buffers")
             if (buffers == null || buffers.length() == 0) error("GLB JSON has no buffer declaration")
