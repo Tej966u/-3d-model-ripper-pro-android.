@@ -1,68 +1,374 @@
 package com.tej966u.modelripper
 
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.database.Cursor
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.provider.OpenableColumns
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.DownloadListener
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.URLUtil
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.zip.ZipInputStream
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
+    private lateinit var address: EditText
+    private lateinit var status: TextView
+    private lateinit var details: TextView
+    private var lastDownloadId: Long = -1L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 16, 16, 8)
+            setPadding(dp(14), dp(10), dp(14), dp(6))
         }
 
         root.addView(TextView(this).apply {
-            text = "3D Model Ripper Pro — Android starter"
-            textSize = 20f
+            text = "3D Model Ripper Pro"
+            textSize = 23f
+            setPadding(0, 0, 0, dp(6))
         })
 
-        val address = EditText(this).apply {
-            hint = "Paste an HTTPS model page URL"
+        root.addView(TextView(this).apply {
+            text = "Open a marketplace, use its normal download option, or inspect a model file on your device."
+            textSize = 13f
+        })
+
+        val shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addShortcut(shortcuts, "Sketchfab", "https://www.sketchfab.com")
+        addShortcut(shortcuts, "Fab", "https://www.fab.com")
+        addShortcut(shortcuts, "CGTrader", "https://www.cgtrader.com")
+        root.addView(shortcuts)
+
+        val addressRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        address = EditText(this).apply {
+            hint = "Paste an HTTPS page or direct file URL"
             setSingleLine(true)
         }
-        root.addView(address, LinearLayout.LayoutParams(-1, -2))
+        addressRow.addView(address, LinearLayout.LayoutParams(0, dp(52), 1f))
+        addressRow.addView(Button(this).apply {
+            text = "Open"
+            setOnClickListener { openAddress() }
+        })
+        root.addView(addressRow)
 
-        root.addView(Button(this).apply {
-            text = "Open page"
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(Button(this).apply {
+            text = "Import model file"
+            setOnClickListener { chooseModelFile() }
+        })
+        actions.addView(Button(this).apply {
+            text = "Downloads"
             setOnClickListener {
-                val url = address.text.toString().trim()
-                if (url.startsWith("https://")) {
-                    web.loadUrl(url)
-                } else {
-                    address.error = "Enter a valid HTTPS URL"
+                try {
+                    startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+                } catch (_: Exception) {
+                    setStatus("Open the Downloads app to see completed files.")
                 }
             }
         })
+        root.addView(actions)
+
+        status = TextView(this).apply {
+            text = "Ready. Downloads are saved to your Android Downloads folder."
+            textSize = 12f
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        root.addView(status)
+
+        details = TextView(this).apply {
+            textSize = 12f
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val detailsScroll = ScrollView(this).apply {
+            addView(details)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(104))
+        }
+        root.addView(detailsScroll)
 
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            webViewClient = WebViewClient()
+            settings.loadsImagesAutomatically = true
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            CookieManager.getInstance().setAcceptCookie(true)
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            }
             webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val scheme = request?.url?.scheme?.lowercase(Locale.ROOT)
+                    return scheme != "https" && scheme != "http"
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    if (!url.isNullOrBlank()) {
+                        address.setText(url)
+                    }
+                }
+
+                @Suppress("DEPRECATION")
+                override fun onReceivedError(
+                    view: WebView?, errorCode: Int, description: String?, failingUrl: String?
+                ) {
+                    setStatus("Page load issue: ${description ?: "unknown error"}")
+                }
+            }
+            setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                startOfficialDownload(url, userAgent, contentDisposition, mimeType)
+            })
         }
 
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+
+        if (savedInstanceState != null) {
+            web.restoreState(savedInstanceState)
+        } else {
+            web.loadUrl("https://www.sketchfab.com")
+        }
+    }
+
+    private fun addShortcut(row: LinearLayout, label: String, url: String) {
+        row.addView(Button(this).apply {
+            text = label
+            setOnClickListener {
+                address.setText(url)
+                web.loadUrl(url)
+            }
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+    }
+
+    private fun openAddress() {
+        val raw = address.text.toString().trim()
+        val uri = runCatching { Uri.parse(raw) }.getOrNull()
+        if (uri == null || uri.scheme != "https" || uri.host.isNullOrBlank()) {
+            address.error = "Enter a complete HTTPS URL"
+            return
+        }
+        web.loadUrl(uri.toString())
+        setStatus("Opened page. Sign in normally and use the site's own download control.")
+    }
+
+    private fun startOfficialDownload(
+        rawUrl: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?
+    ) {
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull()
+        if (uri == null || uri.scheme != "https" || uri.host.isNullOrBlank()) {
+            setStatus("Blocked a non-HTTPS or invalid download link.")
+            return
+        }
+
+        try {
+            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val guessed = URLUtil.guessFileName(rawUrl, contentDisposition, mimeType)
+            val safeName = guessed.substringAfterLast('/').substringAfterLast('\\')
+                .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                .ifBlank { "model-download" }
+
+            val request = DownloadManager.Request(uri)
+                .setTitle(safeName)
+                .setDescription("Downloaded using the site's provided download link")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setAllowedOverMetered(true)
+                .setAllowedOverRoaming(false)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+
+            if (!mimeType.isNullOrBlank()) request.setMimeType(mimeType)
+            if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
+            val cookie = CookieManager.getInstance().getCookie(rawUrl)
+            if (!cookie.isNullOrBlank()) request.addRequestHeader("Cookie", cookie)
+
+            lastDownloadId = manager.enqueue(request)
+            setStatus("Download queued: $safeName. Android will show progress and a completion notification.")
+        } catch (e: Exception) {
+            setStatus("Could not start download: ${e.message ?: "unknown error"}")
+        }
+    }
+
+    private fun chooseModelFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, REQUEST_OPEN_MODEL)
+    }
+
+    @Deprecated("Uses the platform document picker for compatibility with older Android versions")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_OPEN_MODEL || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            data.flags.let { flags ->
+                contentResolver.takePersistableUriPermission(
+                    uri, flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                )
+            }
+        } catch (_: Exception) {
+            // Some document providers do not offer persistable grants.
+        }
+        inspectModelFile(uri)
+    }
+
+    private fun inspectModelFile(uri: Uri) {
+        val name = queryDisplayName(uri) ?: (uri.lastPathSegment ?: "selected file")
+        val size = querySize(uri)
+        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        setStatus("Inspecting $name")
+        details.text = try {
+            when (extension) {
+                "obj" -> inspectObj(uri, name, size)
+                "gltf" -> inspectGltf(uri, name, size)
+                "glb" -> inspectGlb(uri, name, size)
+                "zip" -> inspectZip(uri, name, size)
+                "fbx" -> "$name\nType: FBX model\nSize: ${formatBytes(size)}\nFBX binary/text parsing is not included in this build. The original file remains on your device."
+                else -> "$name\nFile type: .${extension.ifBlank { "unknown" }}\nSize: ${formatBytes(size)}\nSupported inspection: OBJ, glTF, GLB and ZIP."
+            }
+        } catch (e: Exception) {
+            "Could not inspect file: ${e.message ?: "invalid or unsupported file"}"
+        }
+    }
+
+    private fun inspectObj(uri: Uri, name: String, size: Long): String {
+        var vertices = 0
+        var normals = 0
+        var texcoords = 0
+        var faces = 0
+        contentResolver.openInputStream(uri)?.bufferedReader()?.useLines { lines ->
+            lines.forEach { line ->
+                when {
+                    line.startsWith("v ") -> vertices++
+                    line.startsWith("vn ") -> normals++
+                    line.startsWith("vt ") -> texcoords++
+                    line.startsWith("f ") -> faces++
+                }
+            }
+        } ?: error("Provider did not open this file")
+        setStatus("OBJ inspection complete.")
+        return "$name\nFormat: Wavefront OBJ\nSize: ${formatBytes(size)}\nVertices: $vertices\nNormals: $normals\nTexture coordinates: $texcoords\nFaces: $faces"
+    }
+
+    private fun inspectGltf(uri: Uri, name: String, size: Long): String {
+        val jsonText = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            ?: error("Provider did not open this file")
+        val json = JSONObject(jsonText)
+        val asset = json.optJSONObject("asset")
+        val meshes = json.optJSONArray("meshes")?.length() ?: 0
+        val nodes = json.optJSONArray("nodes")?.length() ?: 0
+        val materials = json.optJSONArray("materials")?.length() ?: 0
+        val textures = json.optJSONArray("textures")?.length() ?: 0
+        val animations = json.optJSONArray("animations")?.length() ?: 0
+        setStatus("glTF inspection complete. External buffers and textures stay linked to their original files.")
+        return "$name\nFormat: glTF JSON\nVersion: ${asset?.optString("version", "unknown")}\nSize: ${formatBytes(size)}\nMeshes: $meshes\nNodes: $nodes\nMaterials: $materials\nTextures: $textures\nAnimations: $animations\nNote: glTF dependencies (.bin/images) must remain alongside this file."
+    }
+
+    private fun inspectGlb(uri: Uri, name: String, size: Long): String {
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readNBytes(20) }
+            ?: error("Provider did not open this file")
+        if (bytes.size < 12) error("File is too short to be a GLB")
+        val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = header.int
+        val version = header.int
+        val declaredLength = header.int
+        if (magic != 0x46546C67) error("GLB magic header is invalid")
+        if (version != 2) error("Unsupported GLB version: $version")
+        setStatus("GLB header is valid.")
+        return "$name\nFormat: Binary glTF (GLB)\nVersion: $version\nSize: ${formatBytes(size)}\nDeclared file length: ${formatBytes(declaredLength.toLong())}\nHeader: valid. Full mesh conversion/preview is not included yet."
+    }
+
+    private fun inspectZip(uri: Uri, name: String, size: Long): String {
+        val found = mutableListOf<String>()
+        var count = 0
+        contentResolver.openInputStream(uri)?.use { input ->
+            ZipInputStream(input).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (!entry.isDirectory) {
+                        count++
+                        val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        if (ext in setOf("obj", "gltf", "glb", "fbx", "mtl", "png", "jpg", "jpeg", "webp")) {
+                            if (found.size < 30) found.add(entry.name)
+                        }
+                    }
+                    if (count >= 20000) break
+                    zip.closeEntry()
+                }
+            }
+        } ?: error("Provider did not open this file")
+        setStatus("ZIP archive scan complete. The archive has not been extracted or modified.")
+        return "$name\nFormat: ZIP archive\nSize: ${formatBytes(size)}\nFiles scanned: $count\nModel/texture files found:\n${if (found.isEmpty()) "No common model assets found." else found.joinToString("\n")}"
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        var cursor: Cursor? = null
+        return try {
+            cursor = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            if (cursor != null && cursor.moveToFirst()) cursor.getString(0) else null
+        } finally {
+            cursor?.close()
+        }
+    }
+
+    private fun querySize(uri: Uri): Long {
+        var cursor: Cursor? = null
+        return try {
+            cursor = contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
+        } catch (_: Exception) {
+            -1L
+        } finally {
+            cursor?.close()
+        }
+    }
+
+    private fun formatBytes(value: Long): String {
+        if (value < 0) return "unknown"
+        if (value < 1024) return "$value B"
+        if (value < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB", value / 1024.0)
+        return String.format(Locale.ROOT, "%.2f MB", value / (1024.0 * 1024.0))
+    }
+
+    private fun setStatus(message: String) {
+        if (::status.isInitialized) status.text = message
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::web.isInitialized) web.saveState(outState)
     }
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (::web.isInitialized && web.canGoBack()) {
-            web.goBack()
-        } else {
-            super.onBackPressed()
-        }
+        if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 
     override fun onDestroy() {
@@ -71,5 +377,9 @@ class MainActivity : Activity() {
             web.destroy()
         }
         super.onDestroy()
+    }
+
+    companion object {
+        private const val REQUEST_OPEN_MODEL = 4217
     }
 }
