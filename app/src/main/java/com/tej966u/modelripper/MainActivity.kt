@@ -254,7 +254,7 @@ class MainActivity : Activity() {
                     val normalized = entry.name.replace('\\\\', '/')
                     val segments = normalized.split('/').filter { it.isNotBlank() }
                     if (normalized.startsWith("/") || segments.any { it == "." || it == ".." } ||
-                        segments.any { it.contains(':') || it.contains('\\u0000') }) {
+                        segments.any { it.contains(':') }) {
                         zip.closeEntry()
                         continue
                     }
