@@ -246,9 +246,11 @@ class MainActivity : Activity() {
 
         contentResolver.openInputStream(source)?.use { raw ->
             ZipInputStream(raw).use { zip ->
+                var processedEntries = 0
                 while (true) {
                     val entry = zip.nextEntry ?: break
-                    if (written >= maxEntries) error("Archive contains too many entries")
+                    processedEntries++
+                    if (processedEntries > maxEntries) error("Archive contains too many entries")
                     val normalized = entry.name.replace('\\\\', '/')
                     val segments = normalized.split('/').filter { it.isNotBlank() }
                     if (normalized.startsWith("/") || segments.any { it == "." || it == ".." } ||
@@ -262,7 +264,8 @@ class MainActivity : Activity() {
                     }
 
                     var parent = root
-                    for (segment in segments.dropLast(if (entry.isDirectory) 0 else 1)) {
+                    val parentSegments = if (entry.isDirectory) segments else segments.dropLast(1)
+                    for (segment in parentSegments) {
                         val existing = parent.findFile(segment)
                         parent = if (existing != null && existing.isDirectory) {
                             existing
@@ -274,9 +277,7 @@ class MainActivity : Activity() {
                     }
 
                     if (entry.isDirectory) {
-                        if (parent.findFile(segments.last()) == null) {
-                            parent.createDirectory(segments.last()) ?: error("Could not create directory")
-                        }
+                        written += 0
                     } else {
                         val fileName = segments.last().replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120)
                         val base = fileName.substringBeforeLast('.', fileName)
