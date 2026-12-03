@@ -36,6 +36,9 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var details: TextView
     private var lastDownloadId: Long = -1L
+    private var currentModelUri: Uri? = null
+    private var currentModelName: String = "model"
+    private lateinit var exportButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,6 +82,12 @@ class MainActivity : Activity() {
             text = "Import model file"
             setOnClickListener { chooseModelFile() }
         })
+        exportButton = Button(this).apply {
+            text = "GLB → glTF ZIP"
+            isEnabled = false
+            setOnClickListener { beginGlbExport() }
+        }
+        actions.addView(exportButton)
         actions.addView(Button(this).apply {
             text = "Downloads"
             setOnClickListener {
@@ -212,6 +221,85 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun beginGlbExport() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, "${currentModelName}_gltf.zip")
+        }
+        startActivityForResult(intent, REQUEST_CREATE_GLB_ZIP)
+    }
+
+    private fun readUInt32LE(input: java.io.InputStream): Long {
+        val a = input.read()
+        val b = input.read()
+        val c = input.read()
+        val d = input.read()
+        if (a < 0 || b < 0 || c < 0 || d < 0) error("Unexpected end of GLB file")
+        return (a.toLong()) or (b.toLong() shl 8) or (c.toLong() shl 16) or (d.toLong() shl 24)
+    }
+
+    private fun copyExactly(input: java.io.InputStream, output: java.io.OutputStream, length: Long) {
+        var remaining = length
+        val buffer = ByteArray(64 * 1024)
+        while (remaining > 0) {
+            val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read < 0) error("GLB binary chunk is truncated")
+            output.write(buffer, 0, read)
+            remaining -= read
+        }
+    }
+
+    private fun exportGlbAsGltfZip(source: Uri, destination: Uri, baseName: String) {
+        contentResolver.openInputStream(source)?.buffered()?.use { input ->
+            val magic = readUInt32LE(input)
+            val version = readUInt32LE(input)
+            val totalLength = readUInt32LE(input)
+            if (magic != 0x46546C67L) error("Invalid GLB magic")
+            if (version != 2L) error("Only GLB version 2 is supported")
+            if (totalLength < 20L) error("Invalid GLB file length")
+
+            val jsonLength = readUInt32LE(input)
+            val jsonType = readUInt32LE(input)
+            if (jsonType != 0x4E4F534AL || jsonLength > 32L * 1024L * 1024L) {
+                error("Invalid or oversized GLB JSON chunk")
+            }
+            val jsonBytes = ByteArray(jsonLength.toInt())
+            var offset = 0
+            while (offset < jsonBytes.size) {
+                val read = input.read(jsonBytes, offset, jsonBytes.size - offset)
+                if (read < 0) error("GLB JSON chunk is truncated")
+                offset += read
+            }
+            val jsonText = jsonBytes.toString(Charsets.UTF_8).trimEnd(' ', '\\u0000')
+            val gltf = JSONObject(jsonText)
+            val buffers = gltf.optJSONArray("buffers")
+            if (buffers == null || buffers.length() == 0) error("GLB JSON has no buffer declaration")
+
+            val binLength = if (totalLength > 12L + 8L + jsonLength) readUInt32LE(input) else 0L
+            val binType = if (binLength > 0L) readUInt32LE(input) else 0L
+            if (binLength > 0L && binType != 0x004E4942L) error("Unexpected GLB chunk after JSON")
+            if (binLength > 0L) {
+                buffers.getJSONObject(0).put("uri", "$baseName.bin")
+            } else {
+                error("This GLB has no embedded BIN chunk to export")
+            }
+
+            val jsonOut = gltf.toString(2).toByteArray(Charsets.UTF_8)
+            contentResolver.openOutputStream(destination)?.use { rawOutput ->
+                java.util.zip.ZipOutputStream(rawOutput).use { zip ->
+                    zip.putNextEntry(java.util.zip.ZipEntry("$baseName.gltf"))
+                    zip.write(jsonOut)
+                    zip.closeEntry()
+                    zip.putNextEntry(java.util.zip.ZipEntry("$baseName.bin"))
+                    copyExactly(input, zip, binLength)
+                    zip.closeEntry()
+                }
+            } ?: error("Could not create output file")
+        } ?: error("Could not read source GLB")
+    }
+
     private fun chooseModelFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -223,7 +311,19 @@ class MainActivity : Activity() {
     @Deprecated("Uses the platform document picker for compatibility with older Android versions")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_OPEN_MODEL || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
+        if (requestCode == REQUEST_CREATE_GLB_ZIP) {
+            val destination = data?.data ?: return
+            val source = currentModelUri ?: return
+            try {
+                exportGlbAsGltfZip(source, destination, currentModelName)
+                setStatus("Export complete. glTF and binary mesh data were saved in the ZIP.")
+            } catch (e: Exception) {
+                setStatus("GLB export failed: ${e.message ?: "invalid GLB"}")
+            }
+            return
+        }
+        if (requestCode != REQUEST_OPEN_MODEL) return
         val uri = data?.data ?: return
         try {
             data.flags.let { flags ->
@@ -234,6 +334,10 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             // Some document providers do not offer persistable grants.
         }
+        currentModelUri = uri
+        currentModelName = (queryDisplayName(uri) ?: "model").substringBeforeLast('.')
+        exportButton.isEnabled = currentModelName.isNotBlank() &&
+            (queryDisplayName(uri) ?: "").substringAfterLast('.', "").equals("glb", ignoreCase = true)
         inspectModelFile(uri)
     }
 
@@ -290,8 +394,11 @@ class MainActivity : Activity() {
     }
 
     private fun inspectGlb(uri: Uri, name: String, size: Long): String {
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readNBytes(20) }
-            ?: error("Provider did not open this file")
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val headerBytes = ByteArray(20)
+            val read = input.read(headerBytes)
+            if (read < 12) headerBytes.copyOf(read.coerceAtLeast(0)) else headerBytes
+        } ?: error("Provider did not open this file")
         if (bytes.size < 12) error("File is too short to be a GLB")
         val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val magic = header.int
@@ -381,5 +488,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_OPEN_MODEL = 4217
+        private const val REQUEST_CREATE_GLB_ZIP = 4218
     }
 }
