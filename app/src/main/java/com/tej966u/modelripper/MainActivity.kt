@@ -122,6 +122,21 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         root.addView(downloadActions)
 
+        val batchUrls = EditText(this).apply {
+            hint = "Batch queue: paste one HTTPS model download URL per line"
+            setSingleLine(false)
+            minLines = 2
+            maxLines = 4
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_URI
+        }
+        root.addView(batchUrls, LinearLayout.LayoutParams(-1, dp(88)))
+        root.addView(Button(this).apply {
+            text = "Queue all URLs — no app-side count limit"
+            setOnClickListener { queueBatchDownloads(batchUrls.text.toString()) }
+        }, LinearLayout.LayoutParams(-1, dp(46)))
+
         status = TextView(this).apply {
             text = "Ready. Downloads are saved to your Android Downloads folder."
             textSize = 12f
@@ -256,16 +271,33 @@ class MainActivity : Activity() {
         setStatus("Opened page. Sign in normally and use the site's own download control.")
     }
 
+    private fun queueBatchDownloads(rawText: String) {
+        val urls = rawText.lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .toList()
+        if (urls.isEmpty()) {
+            setStatus("Paste one HTTPS download URL per line first.")
+            return
+        }
+        var queued = 0
+        var rejected = 0
+        urls.forEach { url ->
+            if (startOfficialDownload(url, web.settings.userAgentString, null, null)) queued++
+            else rejected++
+        }
+        setStatus("Batch submitted: $queued queued by Android DownloadManager; $rejected rejected. No fixed app-side batch count. Android/network/storage limits still apply.")
+    }
+
     private fun startOfficialDownload(
         rawUrl: String,
         userAgent: String?,
         contentDisposition: String?,
         mimeType: String?
-    ) {
+    ): Boolean {
         val uri = runCatching { Uri.parse(rawUrl) }.getOrNull()
         if (uri == null || uri.scheme != "https" || uri.host.isNullOrBlank()) {
             setStatus("Blocked a non-HTTPS or invalid download link.")
-            return
+            return false
         }
 
         try {
@@ -290,8 +322,10 @@ class MainActivity : Activity() {
 
             lastDownloadId = manager.enqueue(request)
             setStatus("Download queued: $safeName. Android will show progress and a completion notification.")
+            return true
         } catch (e: Exception) {
             setStatus("Could not start download: ${e.message ?: "unknown error"}")
+            return false
         }
     }
 
