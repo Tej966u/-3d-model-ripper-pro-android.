@@ -516,8 +516,13 @@ class MainActivity : Activity() {
     private fun inspectGlb(uri: Uri, name: String, size: Long): String {
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
             val headerBytes = ByteArray(20)
-            val read = input.read(headerBytes)
-            if (read < 12) headerBytes.copyOf(read.coerceAtLeast(0)) else headerBytes
+            var count = 0
+            while (count < headerBytes.size) {
+                val read = input.read(headerBytes, count, headerBytes.size - count)
+                if (read < 0) break
+                count += read
+            }
+            headerBytes.copyOf(count)
         } ?: error("Provider did not open this file")
         if (bytes.size < 12) error("File is too short to be a GLB")
         val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
