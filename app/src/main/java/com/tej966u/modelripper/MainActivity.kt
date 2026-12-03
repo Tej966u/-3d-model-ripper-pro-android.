@@ -81,22 +81,36 @@ class MainActivity : Activity() {
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(Button(this).apply {
-            text = "Import model file"
+            text = "Import file"
             setOnClickListener { chooseModelFile() }
-        })
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
         exportButton = Button(this).apply {
             text = "GLB → glTF ZIP"
             isEnabled = false
             setOnClickListener { beginGlbExport() }
         }
-        actions.addView(exportButton)
+        actions.addView(exportButton, LinearLayout.LayoutParams(0, dp(48), 1f))
         extractButton = Button(this).apply {
             text = "Extract ZIP"
             isEnabled = false
             setOnClickListener { beginZipExtraction() }
         }
-        actions.addView(extractButton)
-        actions.addView(Button(this).apply {
+        actions.addView(extractButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        root.addView(actions)
+
+        val downloadActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        downloadActions.addView(Button(this).apply {
+            text = "Download URL"
+            setOnClickListener {
+                startOfficialDownload(
+                    address.text.toString().trim(),
+                    web.settings.userAgentString,
+                    null,
+                    null
+                )
+            }
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        downloadActions.addView(Button(this).apply {
             text = "Downloads"
             setOnClickListener {
                 try {
@@ -105,8 +119,8 @@ class MainActivity : Activity() {
                     setStatus("Open the Downloads app to see completed files.")
                 }
             }
-        })
-        root.addView(actions)
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        root.addView(downloadActions)
 
         status = TextView(this).apply {
             text = "Ready. Downloads are saved to your Android Downloads folder."
