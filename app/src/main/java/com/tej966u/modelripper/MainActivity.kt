@@ -22,6 +22,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.documentfile.provider.DocumentFile
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -39,6 +40,7 @@ class MainActivity : Activity() {
     private var currentModelUri: Uri? = null
     private var currentModelName: String = "model"
     private lateinit var exportButton: Button
+    private lateinit var extractButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +90,12 @@ class MainActivity : Activity() {
             setOnClickListener { beginGlbExport() }
         }
         actions.addView(exportButton)
+        extractButton = Button(this).apply {
+            text = "Extract ZIP"
+            isEnabled = false
+            setOnClickListener { beginZipExtraction() }
+        }
+        actions.addView(extractButton)
         actions.addView(Button(this).apply {
             text = "Downloads"
             setOnClickListener {
@@ -222,6 +230,86 @@ class MainActivity : Activity() {
     }
 
 
+
+    private fun beginZipExtraction() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        startActivityForResult(intent, REQUEST_EXTRACT_ZIP_FOLDER)
+    }
+
+    private fun extractZipToFolder(source: Uri, folderUri: Uri): Int {
+        val root = DocumentFile.fromTreeUri(this, folderUri) ?: error("Selected folder is unavailable")
+        if (!root.canWrite()) error("Selected folder is not writable")
+        var written = 0
+        var totalBytes = 0L
+        val maxEntries = 20000
+        val maxBytes = 1024L * 1024L * 1024L
+
+        contentResolver.openInputStream(source)?.use { raw ->
+            ZipInputStream(raw).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (written >= maxEntries) error("Archive contains too many entries")
+                    val normalized = entry.name.replace('\\\\', '/')
+                    val segments = normalized.split('/').filter { it.isNotBlank() }
+                    if (normalized.startsWith("/") || segments.any { it == "." || it == ".." } ||
+                        segments.any { it.contains(':') || it.contains('\\u0000') }) {
+                        zip.closeEntry()
+                        continue
+                    }
+                    if (segments.isEmpty()) {
+                        zip.closeEntry()
+                        continue
+                    }
+
+                    var parent = root
+                    for (segment in segments.dropLast(if (entry.isDirectory) 0 else 1)) {
+                        val existing = parent.findFile(segment)
+                        parent = if (existing != null && existing.isDirectory) {
+                            existing
+                        } else if (existing == null) {
+                            parent.createDirectory(segment) ?: error("Could not create folder $segment")
+                        } else {
+                            error("Archive path conflicts with an existing file")
+                        }
+                    }
+
+                    if (entry.isDirectory) {
+                        if (parent.findFile(segments.last()) == null) {
+                            parent.createDirectory(segments.last()) ?: error("Could not create directory")
+                        }
+                    } else {
+                        val fileName = segments.last().replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120)
+                        val base = fileName.substringBeforeLast('.', fileName)
+                        val ext = fileName.substringAfterLast('.', "")
+                        var candidate = fileName
+                        var suffix = 2
+                        while (parent.findFile(candidate) != null) {
+                            candidate = if (ext.isBlank()) "$base ($suffix)" else "$base ($suffix).$ext"
+                            suffix++
+                        }
+                        val mime = android.webkit.MimeTypeMap.getSingleton()
+                            .getMimeTypeFromExtension(ext.lowercase(Locale.ROOT))
+                            ?: "application/octet-stream"
+                        val output = parent.createFile(mime, candidate) ?: error("Could not create $candidate")
+                        contentResolver.openOutputStream(output.uri)?.use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zip.read(buffer)
+                                if (n < 0) break
+                                totalBytes += n
+                                if (totalBytes > maxBytes) error("Archive expands beyond the 1 GB safety limit")
+                                out.write(buffer, 0, n)
+                            }
+                        } ?: error("Could not write $candidate")
+                        written++
+                    }
+                    zip.closeEntry()
+                }
+            }
+        } ?: error("Could not read ZIP archive")
+        return written
+    }
+
     private fun beginGlbExport() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -312,6 +400,22 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
+        if (requestCode == REQUEST_EXTRACT_ZIP_FOLDER) {
+            val treeUri = data?.data ?: return
+            val source = currentModelUri ?: return
+            try {
+                contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (_: Exception) {
+                // Continue with the temporary grant returned by the picker.
+            }
+            try {
+                val count = extractZipToFolder(source, treeUri)
+                setStatus("Extracted $count files into the folder you selected.")
+            } catch (e: Exception) {
+                setStatus("ZIP extraction failed: ${e.message ?: "invalid archive"}")
+            }
+            return
+        }
         if (requestCode == REQUEST_CREATE_GLB_ZIP) {
             val destination = data?.data ?: return
             val source = currentModelUri ?: return
@@ -336,8 +440,9 @@ class MainActivity : Activity() {
         }
         currentModelUri = uri
         currentModelName = (queryDisplayName(uri) ?: "model").substringBeforeLast('.')
-        exportButton.isEnabled = currentModelName.isNotBlank() &&
-            (queryDisplayName(uri) ?: "").substringAfterLast('.', "").equals("glb", ignoreCase = true)
+        val selectedExt = (queryDisplayName(uri) ?: "").substringAfterLast('.', "").lowercase(Locale.ROOT)
+        exportButton.isEnabled = currentModelName.isNotBlank() && selectedExt == "glb"
+        extractButton.isEnabled = selectedExt == "zip"
         inspectModelFile(uri)
     }
 
@@ -489,5 +594,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_OPEN_MODEL = 4217
         private const val REQUEST_CREATE_GLB_ZIP = 4218
+        private const val REQUEST_EXTRACT_ZIP_FOLDER = 4219
     }
 }
