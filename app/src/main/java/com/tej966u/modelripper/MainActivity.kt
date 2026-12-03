@@ -158,6 +158,7 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (!url.isNullOrBlank()) {
                         address.setText(url)
+                        installPersistentDownloadButton()
                     }
                 }
 
@@ -191,6 +192,57 @@ class MainActivity : Activity() {
                 web.loadUrl(url)
             }
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
+    }
+
+
+    // Adds an app-owned control to the page UI. It only activates a visible,
+    // user-facing download control supplied by the current website.
+    private fun installPersistentDownloadButton() {
+        val script = """
+            (function() {
+              if (window.__ripperButtonObserver) return;
+              function install() {
+                if (!document.body || document.getElementById('__ripper_download_button')) return;
+                var b = document.createElement('button');
+                b.id = '__ripper_download_button';
+                b.type = 'button';
+                b.textContent = '⬇ DOWNLOAD MODEL';
+                b.setAttribute('aria-label', 'Download model using the website download option');
+                b.style.cssText = 'position:fixed;z-index:2147483647;right:16px;bottom:20px;padding:14px 18px;border:0;border-radius:12px;background:#d32f2f;color:white;font:bold 14px sans-serif;box-shadow:0 3px 12px #0008;cursor:pointer;';
+                b.addEventListener('click', function() {
+                  var candidates = Array.from(document.querySelectorAll('a,button,[role="button"]'));
+                  var visible = candidates.filter(function(el) {
+                    if (el === b || el.contains(b)) return false;
+                    var r = el.getBoundingClientRect();
+                    var s = getComputedStyle(el);
+                    return r.width > 0 && r.height > 0 && s.display !== 'none' &&
+                      s.visibility !== 'hidden' && el.getAttribute('aria-disabled') !== 'true' &&
+                      !el.disabled;
+                  });
+                  var match = visible.find(function(el) {
+                    var t = ((el.innerText || el.textContent || '') + ' ' +
+                      (el.getAttribute('aria-label') || '') + ' ' +
+                      (el.getAttribute('title') || '')).trim().toLowerCase();
+                    return /(^|\\s)(download|download model|download 3d model)(\\s|$)/.test(t);
+                  });
+                  if (match) {
+                    match.click();
+                    b.textContent = 'DOWNLOAD OPENED';
+                    setTimeout(function(){ b.textContent = '⬇ DOWNLOAD MODEL'; }, 2500);
+                  } else {
+                    b.textContent = 'USE SITE DOWNLOAD';
+                    setTimeout(function(){ b.textContent = '⬇ DOWNLOAD MODEL'; }, 2500);
+                  }
+                });
+                document.body.appendChild(b);
+              }
+              install();
+              window.__ripperButtonObserver = new MutationObserver(install);
+              window.__ripperButtonObserver.observe(document.documentElement, {childList:true,subtree:true});
+              setInterval(install, 3000);
+            })();
+        """.trimIndent()
+        web.evaluateJavascript(script, null)
     }
 
     private fun openAddress() {
