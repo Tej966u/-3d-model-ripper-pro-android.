@@ -265,7 +265,7 @@ class MainActivity : Activity() {
                     val entry = zip.nextEntry ?: break
                     processedEntries++
                     if (processedEntries > maxEntries) error("Archive contains too many entries")
-                    val normalized = entry.name.replace('\\\\', '/')
+                    val normalized = entry.name.replace('\\', '/')
                     val segments = normalized.split('/').filter { it.isNotBlank() }
                     if (normalized.startsWith("/") || segments.any { it == "." || it == ".." } ||
                         segments.any { it.contains(':') }) {
