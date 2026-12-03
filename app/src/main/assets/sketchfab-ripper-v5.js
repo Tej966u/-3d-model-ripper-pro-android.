@@ -20,6 +20,77 @@
     } catch (e) { log('mesh hook error: ' + e); }
   };
 
+  var saveimagecache2 = Object.create(null);
+  var capturedTextureUrls = new Set();
+  var pendingTexturePromises = [];
+
+  function safeTextureName(value) {
+    return String(value || 'texture').replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 90) || 'texture';
+  }
+
+  window.drawhookcanvas = function (resource, imageModel) {
+    try {
+      if (!resource || (resource.width === 128 && resource.height === 128) ||
+          (resource.width === 32 && resource.height === 32) ||
+          (resource.width === 64 && resource.height === 64)) return resource;
+      if (!imageModel || !imageModel.attributes) return resource;
+      var attrs = imageModel.attributes;
+      var filename = safeTextureName(attrs.name || attrs.uid || 'texture');
+      var url = resource.url, selected = resource, maxSize = 0;
+      (attrs.images || []).forEach(function (img) {
+        var alphaOk = resource.options && resource.options.format === 'A'
+          ? img.options && img.options.format === 'A' : true;
+        var divisor = img.width;
+        while (divisor > 0 && divisor % 2 === 0) divisor /= 2;
+        if (img.size > maxSize && alphaOk && divisor === 1) {
+          maxSize = img.size; url = img.url; selected = img;
+        }
+      });
+      if (url && !saveimagecache2[url]) saveimagecache2[url] = { name: filename, uid: attrs.uid || '' };
+      return selected;
+    } catch (e) { log('texture resource hook: ' + e); return resource; }
+  };
+
+  window.drawhookimg = function (gl, drawArgs) {
+    try {
+      var image = drawArgs && drawArgs[5];
+      if (!image) return;
+      var url = image.currentSrc || image.src;
+      if (!url || !saveimagecache2[url] || capturedTextureUrls.has(url)) return;
+      var width = image.width, height = image.height;
+      if (!width || !height || width * height > 16777216) return;
+      capturedTextureUrls.add(url);
+      var pixels = new Uint8Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      var rowBytes = width * 4, temp = new Uint8Array(rowBytes);
+      for (var y = 0; y < (height / 2 | 0); y++) {
+        var top = y * rowBytes, bottom = (height - y - 1) * rowBytes;
+        temp.set(pixels.subarray(top, top + rowBytes));
+        pixels.copyWithin(top, bottom, bottom + rowBytes);
+        pixels.set(temp, bottom);
+      }
+      var canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      var ctx = canvas.getContext('2d');
+      var imageData = ctx.createImageData(width, height);
+      imageData.data.set(pixels); ctx.putImageData(imageData, 0, 0);
+      var base = safeTextureName(saveimagecache2[url].name);
+      pendingTexturePromises.push(new Promise(function (resolve) {
+        canvas.toBlob(function (blob) {
+          if (!blob) { log('PNG encoding failed for ' + base); resolve(); return; }
+          blob.arrayBuffer().then(function (buffer) {
+            var encoded = b64(new Uint8Array(buffer));
+            window.__ripperTextureFiles = window.__ripperTextureFiles || [];
+            window.__ripperTextureFiles.push({
+              name: base.replace(/\\.(png|jpe?g)$/i, '') + '.png', data: encoded
+            });
+            log('captured texture ' + base); resolve();
+          }).catch(function (e) { log('texture read failed: ' + e); resolve(); });
+        }, 'image/png');
+      }));
+    } catch (e) { log('texture capture error: ' + e); }
+  };
+
   function arr(x) { return x && x._elements ? Array.from(x._elements) : []; }
   function b64(bytes) {
     var s = '';
@@ -78,9 +149,14 @@
     if(!ok){log('No captured meshes yet. Keep the model viewer open and wait for it to finish rendering.');return;}
     var label=document.querySelector('.model-name__label');
     var name=(label&&label.textContent||document.title||'Sketchfab_Model').trim()
-      .replace(/[\\/:*?"<>|]/g,'_').slice(0,100);
-    try { window.AndroidRipper.saveFiles(name,JSON.stringify(files)); log('Export sent to Android: '+ok+' meshes'); }
-    catch(e){log('Android export bridge failed: '+e);}
+      .replace(/[\\\\/:*?"<>|]/g,'_').slice(0,100);
+    Promise.all(pendingTexturePromises.slice()).then(function(){
+      (window.__ripperTextureFiles||[]).forEach(function(file){files.push(file);});
+      try {
+        window.AndroidRipper.saveFiles(name,JSON.stringify(files));
+        log('Export sent to Android: '+ok+' meshes, '+(window.__ripperTextureFiles||[]).length+' PNG textures');
+      } catch(e){log('Android export bridge failed: '+e);}
+    });
   };
 
   var patchPatterns = [
